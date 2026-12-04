@@ -1,0 +1,11 @@
+streamlit
+ultralytics
+opencv-python
+numpy
+pandas
+Pillowstreamlit
+ultralytics
+opencv-python
+numpy
+pandas
+Pillow
