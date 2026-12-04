@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # 🚆 RailSafe Vision
 ### AI-Powered Railway Obstacle Detection & Track Monitoring
 
@@ -207,3 +208,7 @@ Developed as an AI and Computer Vision project using Python, YOLOv11, OpenCV, an
 ---
 
 ⭐ If you find this project interesting, consider starring the repository!
+=======
+# RailSafe-Vision
+AI-powered railway track obstacle detection using YOLOv11, OpenCV, and Streamlit. Supports image and video analysis, track ROI filtering, danger alerts, and downloadable detection reports.
+>>>>>>> a5c010a5122fde402dd89eff84760fac93fda0c5
