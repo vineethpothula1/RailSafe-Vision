@@ -1,11 +1,6 @@
 streamlit
 ultralytics
-opencv-python
-numpy
-pandas
-Pillowstreamlit
-ultralytics
-opencv-python
+opencv-python-headless
 numpy
 pandas
 Pillow
