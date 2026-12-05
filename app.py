@@ -1,16 +1,16 @@
-import os
-import io
-import tempfile
 
+import streamlit as st
 import cv2
 import numpy as np
 import pandas as pd
-import streamlit as st
-from PIL import Image, ImageOps, ImageSequence
+import tempfile
+import os
+import time
 from ultralytics import YOLO
 
-
-# ---------------- PAGE CONFIG ----------------
+# =====================================================
+# PAGE CONFIGURATION
+# =====================================================
 
 st.set_page_config(
     page_title="RailSafe Vision",
@@ -19,195 +19,147 @@ st.set_page_config(
 )
 
 st.title("🚆 RailSafe Vision")
-st.caption("AI-Powered Railway Obstacle Detection & Track Monitoring")
+st.caption("AI-Powered Railway Obstacle Detection & Active Track ROI Segmentation")
 
-
-# ---------------- SIDEBAR ----------------
+# =====================================================
+# SIDEBAR CONFIGURATION
+# =====================================================
 
 st.sidebar.header("⚙️ Configuration")
 
-custom_path = st.sidebar.text_input("Custom YOLO Model", "best.pt")
-coco_path = st.sidebar.text_input("COCO YOLO Model", "yolo11s.pt")
+custom_path = st.sidebar.text_input(
+    "Custom YOLO Model",
+    "best.pt"
+)
+
+coco_path = st.sidebar.text_input(
+    "COCO YOLO Model",
+    "yolo11s.pt"
+)
+
+st.sidebar.subheader("Model Confidence")
 
 custom_conf = st.sidebar.slider(
-    "Custom Model Confidence", 0.05, 1.0, 0.35
+    "Custom Model Confidence",
+    0.05, 1.0, 0.35, 0.01
 )
+
 coco_conf = st.sidebar.slider(
-    "COCO Model Confidence", 0.05, 1.0, 0.35
+    "COCO Model Confidence",
+    0.05, 1.0, 0.35, 0.01
 )
 
-iou_threshold = st.sidebar.slider("NMS IoU Threshold", 0.1, 0.9, 0.45)
-
-imgsz = st.sidebar.selectbox(
-    "Inference Size (try 960/1280 for far-away objects)",
-    [640, 960, 1280],
-    index=0
+iou_threshold = st.sidebar.slider(
+    "NMS IoU Threshold",
+    0.10, 0.90, 0.45, 0.05
 )
 
-on_track_rule = st.sidebar.radio(
-    "What counts as 'on the track'?",
-    ["Base point on track (recommended)", "Box overlap with track"],
-    help=(
-        "Base point: the middle of the object's bottom edge (where it "
-        "touches the ground) must be inside the green track zone. "
-        "Objects beside the track are ignored completely."
-    )
+st.sidebar.subheader("Inference Settings")
+
+inference_size = st.sidebar.selectbox(
+    "Inference Size",
+    [320, 480, 640, 960, 1280],
+    index=2
 )
 
-overlap_threshold = st.sidebar.slider(
-    "Minimum ROI Overlap (used by 'Box overlap' rule)",
-    0.0, 1.0, 0.30
+processing_width = st.sidebar.selectbox(
+    "Video Processing Width",
+    [640, 960, 1280, 1920],
+    index=1
 )
 
-danger_threshold = st.sidebar.slider(
-    "Danger Threshold (Frame Height Fraction)", 0.1, 0.9, 0.65
-)
+st.sidebar.subheader("Video Frame Settings")
 
-st.sidebar.subheader("Video Speed Settings")
-
-target_frames = st.sidebar.slider(
-    "Frames to analyse per video", 10, 200, 40, 5,
-    help=(
-        "Frames are picked evenly across the whole video, "
-        "so a 10 s clip with 40 frames is analysed about every 0.25 s."
-    )
-)
-
-max_width = st.sidebar.selectbox(
-    "Shrink video width to (px)",
-    [960, 1280, 1920],
-    index=1,
-    help=(
-        "4K frames are resized before detection. "
-        "This is much faster and the model resizes them anyway."
-    )
+frame_option = st.sidebar.selectbox(
+    "Number of Frames to Analyse",
+    ["40", "100", "200", "400", "800", "All Frames"],
+    index=2
 )
 
 st.sidebar.subheader("Track ROI Settings")
 
-top_y = st.sidebar.slider("ROI Top Y", 0.0, 0.8, 0.40)
-top_left_x = st.sidebar.slider("ROI Top Left X", 0.0, 0.8, 0.40)
-top_right_x = st.sidebar.slider("ROI Top Right X", 0.2, 1.0, 0.60)
-bottom_y = st.sidebar.slider("ROI Bottom Y", 0.5, 1.0, 0.95)
-bottom_left_x = st.sidebar.slider("ROI Bottom Left X", 0.0, 0.8, 0.15)
-bottom_right_x = st.sidebar.slider("ROI Bottom Right X", 0.2, 1.0, 0.85)
+top_y = st.sidebar.slider(
+    "ROI Top Y",
+    0.1, 0.8, 0.40
+)
 
+top_left_x = st.sidebar.slider(
+    "ROI Top Left X",
+    0.0, 0.8, 0.40
+)
 
-# ---------------- MODEL LOADING ----------------
+top_right_x = st.sidebar.slider(
+    "ROI Top Right X",
+    0.2, 1.0, 0.60
+)
+
+bottom_y = st.sidebar.slider(
+    "ROI Bottom Y",
+    0.5, 1.0, 0.95
+)
+
+bottom_left_x = st.sidebar.slider(
+    "ROI Bottom Left X",
+    0.0, 0.8, 0.15
+)
+
+bottom_right_x = st.sidebar.slider(
+    "ROI Bottom Right X",
+    0.2, 1.0, 0.85
+)
+
+minimum_overlap = st.sidebar.slider(
+    "Minimum ROI Overlap",
+    0.0, 1.0, 0.05
+)
+
+danger_threshold = st.sidebar.slider(
+    "Danger Threshold (Frame Height Fraction)",
+    0.1, 0.95, 0.65
+)
+
+# =====================================================
+# LOAD MODELS
+# =====================================================
 
 @st.cache_resource
-def load_models(custom, coco):
-    return YOLO(custom), YOLO(coco)
+def load_models(custom_model_path, coco_model_path):
+
+    custom_model = YOLO(custom_model_path)
+    coco_model = YOLO(coco_model_path)
+
+    return custom_model, coco_model
 
 
-# ---------------- HELPERS ----------------
+# =====================================================
+# MODEL VALIDATION
+# =====================================================
 
-def resize_frame(frame, width_limit):
-    """Shrink large frames (e.g. 4K) so processing is fast."""
-    h, w = frame.shape[:2]
-    if w <= width_limit:
-        return frame
+if not os.path.exists(custom_path):
+    st.error(f"Custom model not found: {custom_path}")
+    st.stop()
 
-    scale = width_limit / w
-    return cv2.resize(
-        frame,
-        (width_limit, int(h * scale)),
-        interpolation=cv2.INTER_AREA
-    )
+try:
+    with st.spinner("Loading YOLO models..."):
 
-
-def pick_frame_indices(total_frames, target):
-    """Evenly spaced frame numbers across the whole video."""
-    if total_frames <= target:
-        return list(range(total_frames))
-
-    return sorted(set(
-        np.linspace(0, total_frames - 1, target).astype(int).tolist()
-    ))
-
-
-def make_video_writer(path, fps, size):
-    """Try a browser-friendly codec first, then fall back to mp4v."""
-    for code in ("avc1", "mp4v"):
-        writer = cv2.VideoWriter(
-            path,
-            cv2.VideoWriter_fourcc(*code),
-            fps,
-            size
-        )
-        if writer.isOpened():
-            return writer
-        writer.release()
-
-    return None
-
-
-def convert_gif_to_mp4(gif_bytes, output_path):
-    """
-    Convert every frame of an animated GIF to MP4.
-    GIF frame durations are used to approximate the original playback speed.
-    """
-    gif = Image.open(io.BytesIO(gif_bytes))
-    width, height = gif.size
-
-    # Video encoders generally require even frame dimensions.
-    width -= width % 2
-    height -= height % 2
-
-    if width < 2 or height < 2:
-        gif.close()
-        raise ValueError("GIF dimensions are too small.")
-
-    default_duration_ms = gif.info.get("duration", 100)
-    output_fps = 10.0
-
-    writer = cv2.VideoWriter(
-        output_path,
-        cv2.VideoWriter_fourcc(*"mp4v"),
-        output_fps,
-        (width, height)
-    )
-
-    if not writer.isOpened():
-        gif.close()
-        raise RuntimeError(
-            "Could not create an MP4 file. Check your OpenCV video codec installation."
+        custom_model, coco_model = load_models(
+            custom_path,
+            coco_path
         )
 
-    frames_written = 0
+    st.success("Both YOLO models loaded successfully!")
 
-    try:
-        for frame in ImageSequence.Iterator(gif):
-            # Convert each GIF frame (including transparency) to RGB.
-            rgb_image = frame.convert("RGB")
-            rgb_image = rgb_image.resize((width, height), Image.Resampling.LANCZOS)
-
-            rgb = np.asarray(rgb_image)
-            bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-
-            duration_ms = frame.info.get("duration", default_duration_ms)
-            duration_ms = max(int(duration_ms), 20)
-
-            repeat_count = max(
-                1,
-                int(round((duration_ms / 1000.0) * output_fps))
-            )
-
-            for _ in range(repeat_count):
-                writer.write(bgr)
-                frames_written += 1
-
-    finally:
-        writer.release()
-        gif.close()
-
-    if frames_written == 0:
-        raise ValueError("The GIF did not contain any readable frames.")
+except Exception as e:
+    st.error(f"Model loading error: {e}")
+    st.stop()
 
 
-# ---------------- TRACK ROI ----------------
+# =====================================================
+# CREATE RAILWAY ROI
+# =====================================================
 
 def create_roi(frame):
+
     h, w = frame.shape[:2]
 
     points = np.array([
@@ -218,76 +170,113 @@ def create_roi(frame):
     ], dtype=np.int32)
 
     mask = np.zeros((h, w), dtype=np.uint8)
+
     cv2.fillPoly(mask, [points], 255)
 
     return mask, points
 
 
-# ---------------- IOU CALCULATION ----------------
+# =====================================================
+# CALCULATE IOU
+# =====================================================
 
 def calculate_iou(box1, box2):
+
     x1 = max(box1[0], box2[0])
     y1 = max(box1[1], box2[1])
+
     x2 = min(box1[2], box2[2])
     y2 = min(box1[3], box2[3])
 
-    intersection = max(0, x2 - x1) * max(0, y2 - y1)
+    intersection = (
+        max(0, x2 - x1) *
+        max(0, y2 - y1)
+    )
 
-    area1 = max(0, box1[2] - box1[0]) * max(0, box1[3] - box1[1])
-    area2 = max(0, box2[2] - box2[0]) * max(0, box2[3] - box2[1])
+    area1 = (
+        max(0, box1[2] - box1[0]) *
+        max(0, box1[3] - box1[1])
+    )
+
+    area2 = (
+        max(0, box2[2] - box2[0]) *
+        max(0, box2[3] - box2[1])
+    )
 
     union = area1 + area2 - intersection
-    return intersection / union if union > 0 else 0
+
+    if union == 0:
+        return 0
+
+    return intersection / union
 
 
-# ---------------- DUAL YOLO DETECTION ----------------
+# =====================================================
+# DUAL YOLO DETECTION
+# =====================================================
 
 COCO_OBSTACLES = {
-    "car", "motorcycle", "bus", "truck",
-    "bicycle", "train",
-    "bird", "cat", "dog", "horse",
-    "sheep", "cow", "elephant", "bear",
-    "zebra", "giraffe"
+    "car",
+    "motorcycle",
+    "bus",
+    "truck",
+    "bicycle",
+    "train",
+    "bird",
+    "cat",
+    "dog",
+    "horse",
+    "sheep",
+    "cow",
+    "elephant",
+    "bear",
+    "zebra",
+    "giraffe"
 }
 
 
-def detect_objects(frame, custom_model, coco_model):
+def detect_objects(frame):
+
     detections = []
 
-    # Model 1: custom model
+    # CUSTOM YOLO MODEL
     result1 = custom_model.predict(
         frame,
         conf=custom_conf,
-        iou=iou_threshold,
-        imgsz=imgsz,
+        imgsz=inference_size,
         verbose=False
     )[0]
 
     for box in result1.boxes:
+
         cls = int(box.cls[0])
+
         detections.append({
-            "box": box.xyxy[0].cpu().numpy().astype(int),
+            "box": box.xyxy[0].cpu().numpy(),
             "confidence": float(box.conf[0]),
             "class": str(custom_model.names[cls]),
             "source": "Custom YOLO"
         })
 
-    # Model 2: COCO model
+    # COCO YOLO MODEL
     result2 = coco_model.predict(
         frame,
         conf=coco_conf,
-        iou=iou_threshold,
-        imgsz=imgsz,
+        imgsz=inference_size,
         verbose=False
     )[0]
 
     for box in result2.boxes:
-        name = coco_model.names[int(box.cls[0])]
+
+        cls = int(box.cls[0])
+
+        name = coco_model.names[cls]
+
         if name not in COCO_OBSTACLES:
             continue
 
         detections.append({
-            "box": box.xyxy[0].cpu().numpy().astype(int),
+            "box": box.xyxy[0].cpu().numpy(),
             "confidence": float(box.conf[0]),
             "class": str(name),
             "source": "COCO YOLO"
@@ -296,109 +285,134 @@ def detect_objects(frame, custom_model, coco_model):
     return detections
 
 
-# ---------------- CROSS MODEL NMS ----------------
+# =====================================================
+# CROSS MODEL NMS
+# =====================================================
 
 def merge_detections(detections):
-    detections = sorted(
-        detections,
+
+    detections.sort(
         key=lambda x: x["confidence"],
         reverse=True
     )
 
-    final = []
+    final_detections = []
 
     for detection in detections:
+
         duplicate = False
 
-        for existing in final:
+        for existing in final_detections:
+
             if calculate_iou(
-                detection["box"], existing["box"]
+                detection["box"],
+                existing["box"]
             ) > iou_threshold:
+
                 duplicate = True
                 break
 
         if not duplicate:
-            final.append(detection)
+            final_detections.append(detection)
 
-    return final
+    return final_detections
 
 
-# ---------------- ROI ANALYSIS ----------------
+# =====================================================
+# ROI ANALYSIS
+# =====================================================
 
 def analyze_roi(detections, mask, frame):
+
     h, w = frame.shape[:2]
 
-    output = []
+    final_results = []
+
     danger_found = False
     warning_found = False
 
-    roi_rows = np.where(mask.any(axis=1))[0]
-    roi_bottom = int(roi_rows.max()) if len(roi_rows) else -1
+    for detection in detections:
 
-    for det in detections:
-        x1, y1, x2, y2 = det["box"]
+        x1, y1, x2, y2 = map(
+            int, detection["box"]
+        )
 
-        x1 = max(0, min(w, int(x1)))
-        x2 = max(0, min(w, int(x2)))
-        y1 = max(0, min(h, int(y1)))
-        y2 = max(0, min(h, int(y2)))
+        x1 = max(0, min(w, x1))
+        x2 = max(0, min(w, x2))
+        y1 = max(0, min(h, y1))
+        y2 = max(0, min(h, y2))
 
         if x2 <= x1 or y2 <= y1:
             continue
 
         box_mask = mask[y1:y2, x1:x2]
-        overlap = np.count_nonzero(box_mask) / max(box_mask.size, 1)
-        det["roi_overlap"] = overlap
 
-        if on_track_rule.startswith("Base point"):
-            # Bottom-centre of the detected object's bounding box.
-            foot_x = min(max((x1 + x2) // 2, 0), w - 1)
-            foot_y = min(max(y2 - 1, 0), h - 1)
+        overlap = (
+            np.count_nonzero(box_mask) /
+            max(box_mask.size, 1)
+        )
 
-            if roi_bottom >= 0:
-                foot_y = min(foot_y, roi_bottom)
+        detection["roi_overlap"] = overlap
 
-            on_track = (
-                roi_bottom >= 0 and mask[foot_y, foot_x] > 0
-            )
+        if overlap >= minimum_overlap and overlap > 0:
+
+            center_y = (y1 + y2) / 2
+
+            if center_y >= danger_threshold * h:
+
+                detection["status"] = "DANGER"
+                danger_found = True
+
+            else:
+
+                detection["status"] = "WARNING"
+                warning_found = True
+
         else:
-            on_track = overlap >= overlap_threshold and overlap > 0
 
-        # Ignore objects beside the track.
-        if not on_track:
-            continue
+            detection["status"] = "SAFE"
 
-        center_y = (y1 + y2) / 2
-
-        if center_y >= danger_threshold * h:
-            det["status"] = "DANGER"
-            danger_found = True
-        else:
-            det["status"] = "WARNING"
-            warning_found = True
-
-        output.append(det)
+        final_results.append(detection)
 
     if danger_found:
-        overall_status = "DANGER"
+        status = "DANGER"
+
     elif warning_found:
-        overall_status = "WARNING"
+        status = "WARNING"
+
     else:
-        overall_status = "TRACK CLEAR"
+        status = "TRACK CLEAR"
 
-    return output, overall_status
+    return final_results, status
 
 
-# ---------------- VISUALIZATION ----------------
+# =====================================================
+# DRAW DETECTIONS
+# =====================================================
 
 def draw_results(frame, detections, mask, points, status):
+
     output = frame.copy()
 
     overlay = output.copy()
-    overlay[mask > 0] = (0, 180, 0)
-    output = cv2.addWeighted(output, 0.75, overlay, 0.25, 0)
 
-    cv2.polylines(output, [points], True, (0, 255, 0), 3)
+    overlay[mask > 0] = (0, 180, 0)
+
+    output = cv2.addWeighted(
+        output,
+        0.75,
+        overlay,
+        0.25,
+        0
+    )
+
+    cv2.polylines(
+        output,
+        [points],
+        True,
+        (0, 255, 0),
+        3
+    )
 
     colors = {
         "DANGER": (0, 0, 255),
@@ -406,68 +420,99 @@ def draw_results(frame, detections, mask, points, status):
         "SAFE": (255, 180, 0)
     }
 
-    scale = max(output.shape[1] / 1280, 0.6)
-    thick = max(int(2 * scale), 2)
+    for detection in detections:
 
-    for det in detections:
-        x1, y1, x2, y2 = map(int, det["box"])
-        color = colors[det["status"]]
-
-        label = (
-            f'{det["class"]} '
-            f'{det["confidence"]:.2f} '
-            f'{det["status"]}'
+        x1, y1, x2, y2 = map(
+            int, detection["box"]
         )
 
-        cv2.rectangle(output, (x1, y1), (x2, y2), color, thick)
+        color = colors[detection["status"]]
+
+        label = (
+            f'{detection["class"]} '
+            f'{detection["confidence"]:.2f} '
+            f'{detection["status"]}'
+        )
+
+        cv2.rectangle(
+            output,
+            (x1, y1),
+            (x2, y2),
+            color,
+            2
+        )
+
         cv2.putText(
             output,
             label,
-            (x1, max(y1 - 10, int(25 * scale))),
+            (x1, max(y1 - 10, 20)),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.55 * scale,
+            0.55,
             color,
-            thick
+            2
         )
 
-    status_color = (
-        (0, 0, 255) if status == "DANGER"
-        else (0, 165, 255) if status == "WARNING"
-        else (0, 200, 0)
+    status_colors = {
+        "DANGER": (0, 0, 255),
+        "WARNING": (0, 165, 255),
+        "TRACK CLEAR": (0, 200, 0)
+    }
+
+    color = status_colors[status]
+
+    cv2.rectangle(
+        output,
+        (10, 10),
+        (330, 60),
+        color,
+        -1
     )
 
-    box_w, box_h = int(310 * scale), int(45 * scale)
-    cv2.rectangle(
-        output, (10, 10), (10 + box_w, 10 + box_h),
-        status_color, -1
-    )
     cv2.putText(
         output,
         status,
-        (20, 10 + int(33 * scale)),
+        (20, 45),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.9 * scale,
+        0.9,
         (255, 255, 255),
-        thick
+        2
     )
 
     return output
 
 
-# ---------------- PROCESS FRAME ----------------
+# =====================================================
+# PROCESS ONE FRAME
+# =====================================================
 
-def process_frame(frame, model1, model2):
+def process_frame(frame):
+
     mask, points = create_roi(frame)
 
-    detections = detect_objects(frame, model1, model2)
-    detections = merge_detections(detections)
-    detections, status = analyze_roi(detections, mask, frame)
+    detections = detect_objects(frame)
 
-    output = draw_results(frame, detections, mask, points, status)
+    detections = merge_detections(detections)
+
+    detections, status = analyze_roi(
+        detections,
+        mask,
+        frame
+    )
+
+    output = draw_results(
+        frame,
+        detections,
+        mask,
+        points,
+        status
+    )
+
     return output, detections, status
 
 
-# ---------------- MAIN INTERFACE ----------------
+# =====================================================
+# MAIN INTERFACE
+# =====================================================
 
 mode = st.radio(
     "Select Detection Mode",
@@ -475,57 +520,63 @@ mode = st.radio(
     horizontal=True
 )
 
-if not os.path.exists(custom_path):
-    st.error(f"Custom model not found: {custom_path}")
-    st.info("Place your trained best.pt next to this file.")
-    st.stop()
 
-if not os.path.exists(coco_path):
-    st.error(f"COCO model not found: {coco_path}")
-    st.info("Place yolo11s.pt next to this file or change its path in the sidebar.")
-    st.stop()
-
-try:
-    with st.spinner("Loading YOLO models..."):
-        custom_model, coco_model = load_models(custom_path, coco_path)
-    st.success("Both YOLO models loaded successfully!")
-except Exception as e:
-    st.error(f"Model loading error: {e}")
-    st.stop()
-
-
-# ---------------- IMAGE DETECTION ----------------
+# =====================================================
+# IMAGE DETECTION
+# =====================================================
 
 if mode == "Image Detection":
-    uploaded_file = st.file_uploader(
+
+    uploaded_image = st.file_uploader(
         "Upload Railway Image",
-        type=["jpg", "jpeg", "png"],
-        help="Supported image formats: JPG, JPEG and PNG."
+        type=["jpg", "jpeg", "png"]
     )
 
-    if uploaded_file:
-        try:
-            image = ImageOps.exif_transpose(
-                Image.open(uploaded_file)
-            ).convert("RGB")
-        except Exception as e:
-            st.error(f"Unable to open image: {e}")
+    if uploaded_image:
+
+        image_bytes = np.frombuffer(
+            uploaded_image.read(),
+            np.uint8
+        )
+
+        frame = cv2.imdecode(
+            image_bytes,
+            cv2.IMREAD_COLOR
+        )
+
+        if frame is None:
+            st.error("Unable to read image.")
             st.stop()
 
-        frame = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
-        frame = resize_frame(frame, max_width)
+        if st.button("🔍 Detect Obstacles"):
 
-        if st.button("🔍 Detect Obstacles", type="primary"):
-            with st.spinner("Analyzing railway image..."):
+            with st.spinner("Detecting obstacles..."):
+
+                scale = min(
+                    1.0,
+                    processing_width / frame.shape[1]
+                )
+
+                if scale < 1:
+                    frame = cv2.resize(
+                        frame,
+                        None,
+                        fx=scale,
+                        fy=scale
+                    )
+
                 result, detections, status = process_frame(
-                    frame, custom_model, coco_model
+                    frame
                 )
 
             col1, col2 = st.columns(2)
 
             with col1:
                 st.subheader("Original Image")
-                st.image(image, use_container_width=True)
+                st.image(
+                    cv2.cvtColor(frame, cv2.COLOR_BGR2RGB),
+                    use_container_width=True
+                )
 
             with col2:
                 st.subheader("Detection Result")
@@ -534,24 +585,25 @@ if mode == "Image Detection":
                     use_container_width=True
                 )
 
-            st.divider()
-            st.subheader("📊 Detection Summary")
+            st.subheader("🚦 Track Safety Status")
+            st.header(status)
 
             c1, c2, c3 = st.columns(3)
-            c1.metric("Obstacles on Track", len(detections))
+
+            c1.metric("Total Objects", len(detections))
+
             c2.metric(
                 "Danger Objects",
                 sum(d["status"] == "DANGER" for d in detections)
             )
+
             c3.metric(
                 "Warning Objects",
                 sum(d["status"] == "WARNING" for d in detections)
             )
 
-            st.subheader("🚦 Track Safety Status")
-            st.header(status)
-
             if detections:
+
                 df = pd.DataFrame([
                     {
                         "Object": d["class"],
@@ -562,246 +614,295 @@ if mode == "Image Detection":
                     }
                     for d in detections
                 ])
-                st.dataframe(df, use_container_width=True)
+
+                st.dataframe(
+                    df,
+                    use_container_width=True
+                )
+
             else:
-                st.info("No obstacles on the track.")
+                st.info("No obstacles detected.")
 
 
-# ---------------- VIDEO DETECTION ----------------
+# =====================================================
+# VIDEO DETECTION
+# =====================================================
 
 else:
-    video_extensions = [
-        "mp4", "avi", "mov", "mpeg4", "m4v", "mpg", "mpeg", "gif"
-    ]
 
     uploaded_video = st.file_uploader(
-        "Upload Railway Video or Animated GIF",
-        type=video_extensions,
-        help=(
-            "Supported formats: MP4, AVI, MOV, MPEG4, M4V, MPG, MPEG and GIF. "
-            "Animated GIF files are converted to MP4 before detection."
-        )
+        "Upload Railway Video",
+        type=["mp4", "avi", "mov", "mpeg"]
     )
 
     if uploaded_video:
-        file_size_mb = len(uploaded_video.getvalue()) / (1024 * 1024)
 
         st.info(
-            f"Selected file: **{uploaded_video.name}** "
-            f"({file_size_mb:.2f} MB)"
+            f"Uploaded video: {uploaded_video.name} | "
+            f"{uploaded_video.size / (1024 * 1024):.2f} MB"
         )
 
-        if uploaded_video.name.lower().endswith(".gif"):
-            try:
-                preview_gif = Image.open(
-                    io.BytesIO(uploaded_video.getvalue())
-                )
-                st.image(
-                    preview_gif,
-                    caption="Uploaded animated GIF preview",
-                    use_container_width=True
-                )
-                preview_gif.close()
-            except Exception:
-                st.warning("GIF preview unavailable; conversion will be attempted during processing.")
-
         if st.button("▶️ Process Video", type="primary"):
+
             input_path = None
             output_path = None
             cap = None
             writer = None
 
             try:
-                uploaded_bytes = uploaded_video.getvalue()
-                extension = os.path.splitext(
-                    uploaded_video.name
-                )[1].lower()
 
-                # Convert GIF to MP4; save other video formats with
-                # their original extension so OpenCV can inspect them.
-                if extension == ".gif":
-                    with tempfile.NamedTemporaryFile(
-                        delete=False, suffix=".mp4"
-                    ) as temp_input:
-                        input_path = temp_input.name
+                # Save uploaded video temporarily
+                with tempfile.NamedTemporaryFile(
+                    delete=False,
+                    suffix=".mp4"
+                ) as temp_input:
 
-                    with st.spinner("Converting animated GIF to MP4..."):
-                        convert_gif_to_mp4(
-                            uploaded_bytes,
-                            input_path
-                        )
-
-                    st.success("GIF converted successfully!")
-                else:
-                    with tempfile.NamedTemporaryFile(
-                        delete=False, suffix=extension
-                    ) as temp_input:
-                        temp_input.write(uploaded_bytes)
-                        input_path = temp_input.name
-
-                output_path = tempfile.mktemp(suffix=".mp4")
+                    temp_input.write(uploaded_video.getbuffer())
+                    input_path = temp_input.name
 
                 cap = cv2.VideoCapture(input_path)
 
                 if not cap.isOpened():
-                    st.error(
-                        "Unable to read this video. The file may use an "
-                        "unsupported codec. Try converting it to MP4 (H.264)."
-                    )
+                    st.error("Unable to open uploaded video.")
                     st.stop()
 
-                fps = cap.get(cv2.CAP_PROP_FPS)
-                fps = fps if fps > 0 else 25
+                original_fps = cap.get(cv2.CAP_PROP_FPS)
 
-                total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                if not np.isfinite(original_fps) or original_fps <= 0:
+                    original_fps = 25.0
 
-                # Pick evenly spaced frames across the full clip.
-                if total_frames > 0:
-                    indices = pick_frame_indices(
-                        total_frames, target_frames
-                    )
-                    duration = total_frames / fps
-                else:
-                    indices = None
-                    duration = None
-                    step = max(1, int(round(fps / 4)))
-
-                wanted = set(indices) if indices is not None else None
-                expected = len(indices) if indices is not None else 0
-
-                # Preserve approximately the original clip duration.
-                out_fps = (
-                    max(1.0, expected / max(duration, 0.1))
-                    if indices is not None else 4.0
+                original_width = int(
+                    cap.get(cv2.CAP_PROP_FRAME_WIDTH)
                 )
 
+                original_height = int(
+                    cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+                )
+
+                total_frames = int(
+                    cap.get(cv2.CAP_PROP_FRAME_COUNT)
+                )
+
+                if total_frames <= 0:
+                    st.error("Unable to determine video frame count.")
+                    st.stop()
+
+                duration = total_frames / original_fps
+
+                # Resize video while preserving aspect ratio
+                scale = min(
+                    1.0,
+                    processing_width / original_width
+                )
+
+                output_width = max(
+                    2,
+                    int(original_width * scale) // 2 * 2
+                )
+
+                output_height = max(
+                    2,
+                    int(original_height * scale) // 2 * 2
+                )
+
+                # Determine number of frames
+                if frame_option == "All Frames":
+                    max_frames = total_frames
+                else:
+                    max_frames = min(
+                        total_frames,
+                        int(frame_option)
+                    )
+
+                # Select frames evenly across entire video
+                frame_indices = np.linspace(
+                    0,
+                    total_frames - 1,
+                    max_frames,
+                    dtype=int
+                )
+
+                selected_indices = set(
+                    frame_indices.tolist()
+                )
+
+                # Output FPS preserves approximately original duration
+                output_fps = max(
+                    1.0,
+                    len(selected_indices) / duration
+                )
+
+                output_path = tempfile.mktemp(
+                    suffix=".mp4"
+                )
+
+                writer = cv2.VideoWriter(
+                    output_path,
+                    cv2.VideoWriter_fourcc(*"mp4v"),
+                    output_fps,
+                    (output_width, output_height)
+                )
+
+                if not writer.isOpened():
+                    st.error("Unable to create output video.")
+                    st.stop()
+
+                st.subheader("📹 Video Processing")
+
                 progress = st.progress(0)
+
                 status_text = st.empty()
+
                 video_placeholder = st.empty()
 
-                rows = []
+                metric1, metric2, metric3 = st.columns(3)
+
+                processed_frames = 0
+                total_objects = 0
                 danger_frames = 0
                 warning_frames = 0
-                processed = 0
-                frame_idx = -1
+                clear_frames = 0
 
-                while True:
-                    if not cap.grab():
+                detection_records = []
+
+                start_time = time.time()
+
+                frame_number = 0
+
+                while cap.isOpened():
+
+                    ret, frame = cap.read()
+
+                    if not ret:
                         break
 
-                    frame_idx += 1
+                    if frame_number in selected_indices:
 
-                    if wanted is not None:
-                        if frame_idx not in wanted:
-                            continue
-                    elif frame_idx % step != 0:
-                        continue
-
-                    ok, frame = cap.retrieve()
-                    if not ok:
-                        continue
-
-                    frame = resize_frame(frame, max_width)
-
-                    if writer is None:
-                        h, w = frame.shape[:2]
-                        writer = make_video_writer(
-                            output_path, out_fps, (w, h)
+                        # Resize frame
+                        frame = cv2.resize(
+                            frame,
+                            (output_width, output_height)
                         )
 
-                        if writer is None:
-                            st.error("Unable to create the output video.")
-                            st.stop()
+                        result, detections, status = process_frame(
+                            frame
+                        )
 
-                    result, detections, status = process_frame(
-                        frame, custom_model, coco_model
-                    )
+                        writer.write(result)
 
-                    if status == "DANGER":
-                        danger_frames += 1
-                    elif status == "WARNING":
-                        warning_frames += 1
+                        processed_frames += 1
 
-                    writer.write(result)
-                    processed += 1
+                        total_objects += len(detections)
 
-                    rows.append({
-                        "Frame No.": frame_idx,
-                        "Time (s)": round(frame_idx / fps, 2),
-                        "Status": status,
-                        "Obstacles on Track": len(detections),
-                        "Danger": sum(
-                            d["status"] == "DANGER" for d in detections
-                        ),
-                        "Warning": sum(
-                            d["status"] == "WARNING" for d in detections
-                        ),
-                    })
+                        if status == "DANGER":
+                            danger_frames += 1
 
-                    video_placeholder.image(
-                        cv2.cvtColor(result, cv2.COLOR_BGR2RGB),
-                        channels="RGB",
-                        use_container_width=True
-                    )
+                        elif status == "WARNING":
+                            warning_frames += 1
 
-                    progress.progress(
-                        min(processed / max(expected, 1), 1.0)
-                        if expected else 0.0
-                    )
+                        else:
+                            clear_frames += 1
 
-                    status_text.text(
-                        f"Analysed {processed}"
-                        f"{f'/{expected}' if expected else ''} frames "
-                        f"(video frame {frame_idx}) | "
-                        f"Current status: {status}"
-                    )
+                        for d in detections:
+
+                            detection_records.append({
+                                "Video Frame": frame_number,
+                                "Object": d["class"],
+                                "Confidence": round(d["confidence"], 3),
+                                "Model": d["source"],
+                                "ROI Overlap": round(d["roi_overlap"], 3),
+                                "Status": d["status"]
+                            })
+
+                        # Display latest processed frame
+                        video_placeholder.image(
+                            cv2.cvtColor(
+                                result,
+                                cv2.COLOR_BGR2RGB
+                            ),
+                            channels="RGB",
+                            use_container_width=True
+                        )
+
+                        elapsed = time.time() - start_time
+
+                        processing_fps = (
+                            processed_frames / elapsed
+                            if elapsed > 0 else 0
+                        )
+
+                        progress.progress(
+                            processed_frames / max_frames
+                        )
+
+                        status_text.markdown(
+                            f"**Analysed {processed_frames}/{max_frames} "
+                            f"frames** | Video frame {frame_number + 1}/"
+                            f"{total_frames} | Status: **{status}** | "
+                            f"Processing speed: {processing_fps:.2f} FPS"
+                        )
+
+                        metric1.metric(
+                            "Frames Analysed",
+                            f"{processed_frames}/{max_frames}"
+                        )
+
+                        metric2.metric(
+                            "Detected Objects",
+                            total_objects
+                        )
+
+                        metric3.metric(
+                            "Processing FPS",
+                            f"{processing_fps:.2f}"
+                        )
+
+                    frame_number += 1
 
                 cap.release()
                 cap = None
 
-                if writer is not None:
-                    writer.release()
-                    writer = None
-
-                if processed == 0:
-                    st.error("No frames could be read from this video.")
-                    st.stop()
+                writer.release()
+                writer = None
 
                 progress.progress(1.0)
+
+                elapsed = time.time() - start_time
+
                 st.success("Video processing completed!")
 
-                st.subheader("📊 Video Analysis")
-                log = pd.DataFrame(rows)
+                st.subheader("📊 Final Video Analysis")
 
-                c1, c2, c3, c4 = st.columns(4)
-                c1.metric(
-                    "Frames in Video",
-                    max(total_frames, frame_idx + 1)
-                )
-                c2.metric("Frames Analysed", processed)
-                c3.metric("Danger Frames", danger_frames)
-                c4.metric("Warning Frames", warning_frames)
+                col1, col2, col3, col4 = st.columns(4)
 
-                danger_rows = log[log["Status"] == "DANGER"]
-                if not danger_rows.empty:
-                    st.error(
-                        f"First DANGER at "
-                        f"{danger_rows.iloc[0]['Time (s)']} s "
-                        f"of the video."
-                    )
-
-                st.subheader("🕒 Frame-by-Frame Status")
-                st.dataframe(
-                    log,
-                    use_container_width=True,
-                    hide_index=True
+                col1.metric(
+                    "Frames Analysed",
+                    processed_frames
                 )
 
-                st.download_button(
-                    "⬇️ Download Status Report (CSV)",
-                    data=log.to_csv(index=False).encode("utf-8"),
-                    file_name="railsafe_report.csv",
-                    mime="text/csv"
+                col2.metric(
+                    "Danger Frames",
+                    danger_frames
+                )
+
+                col3.metric(
+                    "Warning Frames",
+                    warning_frames
+                )
+
+                col4.metric(
+                    "Clear Frames",
+                    clear_frames
+                )
+
+                st.write(
+                    f"**Total processing time:** {elapsed:.2f} seconds"
+                )
+
+                st.write(
+                    f"**Average processing FPS:** "
+                    f"{processed_frames / elapsed:.2f}"
+                    if elapsed > 0 else "FPS unavailable"
                 )
 
                 st.subheader("🎬 Processed Video")
@@ -812,35 +913,67 @@ else:
                 st.video(video_bytes)
 
                 st.download_button(
-                    "⬇️ Download Processed Video",
+                    label="⬇️ Download Processed Video",
                     data=video_bytes,
                     file_name="railsafe_output.mp4",
                     mime="video/mp4"
                 )
 
+                # Download detection report
+                if detection_records:
+
+                    report = pd.DataFrame(
+                        detection_records
+                    )
+
+                    st.subheader("📋 Detection Report")
+
+                    st.dataframe(
+                        report,
+                        use_container_width=True
+                    )
+
+                    csv_data = report.to_csv(
+                        index=False
+                    ).encode("utf-8")
+
+                    st.download_button(
+                        "⬇️ Download Detection Report",
+                        data=csv_data,
+                        file_name="railsafe_detection_report.csv",
+                        mime="text/csv"
+                    )
+
+                else:
+                    st.info(
+                        "No objects detected in the analysed frames."
+                    )
+
             except Exception as e:
+
                 st.error(f"Video processing error: {e}")
 
             finally:
+
                 if cap is not None:
                     cap.release()
 
                 if writer is not None:
                     writer.release()
 
-                for path in (input_path, output_path):
+                for path in [input_path, output_path]:
+
                     if path and os.path.exists(path):
-                        try:
-                            os.unlink(path)
-                        except OSError:
-                            pass
+                        os.remove(path)
 
 
-# ---------------- FOOTER ----------------
+# =====================================================
+# FOOTER
+# =====================================================
 
 st.divider()
 
 st.caption(
     "RailSafe Vision | YOLOv11 + OpenCV + Streamlit | "
-    "Research prototype — not certified for operational railway safety."
+    "Research Prototype – Not certified for operational railway safety."
 )
